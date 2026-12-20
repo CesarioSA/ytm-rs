@@ -1804,7 +1804,7 @@ fn up_next_list(app: &mut App, ui: &mut Ui, area: Rect) {
 }
 
 /// What's on the play button, `k` times the strip's size: play, pause or a spinner.
-fn play_glyph(app: &App, ui: &Ui, c: Pos2, k: f32, glyph: Color32, now: f64) {
+pub(super) fn play_glyph(app: &App, ui: &Ui, c: Pos2, k: f32, glyph: Color32, now: f64) {
     let morph = theme::anim_bool(ui.ctx(), "mini-play-morph", app.playing() || app.buffering, 0.18);
     if app.buffering {
         let a = now as f32 * 6.0;

@@ -97,6 +97,10 @@ player-sleep-song-end = End of song
 player-search-lyrics = Search lyrics…
 player-reset-lyrics = Reset to automatic lyrics
 
+player-island = Capsule
+player-island-desc = Show playback at the top of the screen. Hover for controls, scroll for volume, or click the cover to open the player. Double-click it to tuck it away at the top, and click its tab to bring it back.
+player-island-show = Show the capsule
+
 # Sing: turns the singer down so you can sing along
 sing = Sing
 sing-tip = Sing along: turn the singer down

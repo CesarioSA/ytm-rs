@@ -117,6 +117,9 @@ pub fn on_a_monitor(rect: egui::Rect) -> bool {
 }
 
 #[cfg(windows)]
+pub(crate) use imp::shape_island;
+
+#[cfg(windows)]
 mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
@@ -172,14 +175,58 @@ mod imp {
         })
     }
 
+    /// Clip the island to `shape`. What that uncovers is filled with `color` at once: until
+    /// the next frame is drawn, Windows would show whatever was in its memory there.
+    pub(crate) fn shape_island(title: &str, shape: (i32, i32, i32, i32, i32), color: [u8; 3]) -> bool {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::Graphics::Gdi::{
+            CreateRectRgn, CreateSolidBrush, DeleteObject, ExtSelectClipRgn, FillRect, GdiFlush, GetWindowDC, GetWindowRgn, RGN_DIFF, RGN_ERROR, ReleaseDC,
+        };
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+        let title = windows::core::HSTRING::from(title);
+        let mut after = None;
+        // SAFETY: eframe owns the viewport on this UI thread. Exclude the main
+        // window and other instances even when their titles happen to match.
+        unsafe {
+            while let Ok(hwnd) = FindWindowExW(None, after, PCWSTR::null(), &title) {
+                if GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() && WINDOW.get().copied() != Some(hwnd.0 as usize) {
+                    let before = CreateRectRgn(0, 0, 0, 0);
+                    let shaped = GetWindowRgn(hwnd, before) != RGN_ERROR;
+                    crate::ui::guard_clipped(hwnd);
+                    let done = apply_shape(hwnd, Some(shape));
+                    if done {
+                        // The window's, as the region is: its drawing area starts a pixel lower.
+                        let dc = GetWindowDC(Some(hwnd));
+                        if shaped {
+                            ExtSelectClipRgn(dc, Some(before), RGN_DIFF);
+                        }
+                        let brush = CreateSolidBrush(COLORREF(u32::from_le_bytes([color[0], color[1], color[2], 0])));
+                        FillRect(dc, &RECT { left: shape.0, top: shape.1, right: shape.2 + 1, bottom: shape.3 + 1 }, brush);
+                        let _ = DeleteObject(brush.into());
+                        ReleaseDC(Some(hwnd), dc);
+                        let _ = GdiFlush();
+                    }
+                    let _ = DeleteObject(before.into());
+                    return done;
+                }
+                after = Some(hwnd);
+            }
+        }
+        false
+    }
+
     pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
+        let Some(&h) = WINDOW.get() else { return false };
+        apply_shape(HWND(h as *mut _), shape)
+    }
+
+    fn apply_shape(hwnd: HWND, shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
         use windows::Win32::Graphics::Dwm::{
             DWM_WINDOW_CORNER_PREFERENCE, DWMNCRENDERINGPOLICY, DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
             DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
         };
-        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-        let Some(&h) = WINDOW.get() else { return false };
-        let hwnd = HWND(h as *mut _);
+        use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
         let (policy, border, corners): (DWMNCRENDERINGPOLICY, u32, DWM_WINDOW_CORNER_PREFERENCE) = match shape {
             Some(_) => (DWMNCRP_DISABLED, DWMWA_COLOR_NONE, DWMWCP_DONOTROUND),
             None => (DWMNCRP_USEWINDOWSTYLE, DWMWA_COLOR_DEFAULT, DWMWCP_DEFAULT),
@@ -188,7 +235,15 @@ mod imp {
         // and corners are Windows 11's: older Windows says no, which is fine.
         unsafe {
             let region = shape.map(|(left, top, right, bottom, d)| CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d));
-            SetWindowRgn(hwnd, region, true);
+            if region.is_some_and(|r| r.is_invalid()) {
+                return false;
+            }
+            if SetWindowRgn(hwnd, region, true) == 0 {
+                if let Some(r) = region {
+                    let _ = DeleteObject(r.into());
+                }
+                return false;
+            }
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &policy as *const _ as *const _, size_of_val(&policy) as u32);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, size_of_val(&border) as u32);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const _, size_of_val(&corners) as u32);

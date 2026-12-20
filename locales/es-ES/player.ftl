@@ -116,3 +116,7 @@ sing-model-all = Todas las voces
 sing-model-lead = Solo la voz principal
 sing-model-all-desc = Quita todas las voces, también los coros.
 sing-model-lead-desc = Mantiene coros y armonías. Una voz principal doblada o en capas puede quedarse.
+
+player-island = Cápsula
+player-island-desc = Muestra la canción en la parte superior de la pantalla. Pasa el cursor para ver los controles, usa la rueda para ajustar el volumen o haz clic en la portada para abrir el reproductor. Con doble clic se esconde arriba, y con un clic en su pestaña vuelve.
+player-island-show = Mostrar la cápsula

@@ -4802,6 +4802,12 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
         tr!("settings-pill-mini-player-desc-needs-opengl")
     };
     settings_section(ui, tr!("settings-mini-player"), None, None, |ui| {
+        if super::island::supported() {
+            setting_row(ui, tr!("player-island"), Some(tr!("player-island-desc")), |ui| {
+                toggle(ui, &mut app.island.enabled, tr!("player-island"));
+            });
+            divider(ui);
+        }
         setting_row(ui, tr!("settings-auto-mini-player"), Some(tr!("settings-auto-mini-player-desc")), |ui| {
             toggle(ui, &mut app.auto_mini_on_focus_loss, tr!("settings-auto-mini-player"));
         });

@@ -23,6 +23,7 @@ mod find;
 mod hidden;
 mod hotkeys;
 mod integrations;
+mod island;
 mod jam;
 mod karaoke;
 mod lists;
@@ -53,6 +54,8 @@ mod sing;
 mod titlebar;
 mod volume_wheel;
 pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as titlebar_inset, set_hwnd as set_titlebar_hwnd};
+#[cfg(windows)]
+pub(crate) use titlebar::guard_clipped;
 #[cfg(target_os = "macos")]
 pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
@@ -1107,6 +1110,7 @@ pub struct App {
     video_full: bool,
     /// The mini player: the window shrunk to a strip.
     mini: mini::Mini,
+    island: island::Island,
     /// Every source's lyrics for the current song (by video ID).
     lyrics: Option<(String, LyricsSet)>,
     /// Whether the current song's lyrics were manually chosen or imported by the user.
@@ -1820,6 +1824,7 @@ impl App {
             fullscreen: dev_var("YTM_FAKE_FULLSCREEN").is_some(),
             video_full: false,
             mini: mini::Mini::load(get),
+            island: island::Island::new(get("island").is_some_and(|v| v == "1")),
             lyrics: None,
             lyrics_custom: false,
             manual_lyrics_gen: 0,
@@ -2621,7 +2626,7 @@ impl eframe::App for App {
         self.mini.release_hidden(ctx.cumulative_pass_nr());
         let now = ctx.input(|i| i.time);
         let wall = clock();
-        let focused = ctx.input(|i| i.focused);
+        let focused = ctx.input(|i| i.focused || (self.island.enabled && island::focused(&i.raw)));
         let pointer_over = ctx.input(|i| i.pointer.hover_pos()).is_some();
         let lost_focus = self.was_focused && !focused;
         let refocused = window_refocused(&mut self.was_focused, focused);
@@ -2855,6 +2860,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs_f64((t + hold - wall).max(0.0) + 0.01));
         }
         recognize::tick(self, ctx);
+        // Hidden, eframe runs no UI until a window of the app's is in sight: the island's own,
+        // once it's up. Not after that: the hidden window would be drawn too, and each frame
+        // would wait for the screen twice.
+        if self.island_visible() && !self.island.up() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
         hook_preview::tick(self, ctx);
         // Frame pacing: idle costs nothing. While a song plays, the now-playing view and a
         // page with something moving (the playing row's bars, a drifting background) run at
@@ -2911,6 +2922,7 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         self.sync_ratings(&ctx, now);
         recognize::popout(self, &ctx);
+        island::show(self, &ctx);
         // In the tray, or minimized: nothing would be seen, so nothing is drawn. eframe skips
         // a minimized window itself, but not one hidden in the tray (it can't tell on Windows
         // or X11), and would otherwise draw the whole window, background and glass included,
@@ -3553,6 +3565,7 @@ impl App {
         }
         // In the mini player, the full window's place is the one to reopen at.
         self.mini.save(storage);
+        storage.set_string("island", if self.island.enabled { "1" } else { "0" }.to_owned());
         if let Some(w) = self.mini.full_window() {
             storage.set_string("window", w.clone());
             self.good_window = Some(w);

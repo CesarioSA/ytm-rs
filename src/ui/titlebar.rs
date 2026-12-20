@@ -906,6 +906,9 @@ pub fn set_view(ns_view: *mut std::ffi::c_void) {
     mac::init(ns_view);
 }
 
+#[cfg(windows)]
+pub use frame::guard_clipped;
+
 #[cfg(target_os = "macos")]
 pub use mac::set_mini;
 
@@ -1340,6 +1343,53 @@ mod frame {
         matches!(msg, WM_NCACTIVATE | WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME | WM_SETTEXT | WM_SETICON) && (fullscreen || shaped())
     }
 
+    /// Clipped to a shape (the mini player's pill) or in borderless full screen (which
+    /// removes `WS_CAPTION` even when `Strip::Nothing` is in effect), the window's frame
+    /// is no longer the desktop's to draw but Windows' own, which draws an old-style title
+    /// bar over the app on activation (e.g. refocusing from another monitor) and for a new
+    /// title or icon. None of it is drawn, as for the frameless window in `proc`.
+    unsafe fn clipped_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, fullscreen: bool) -> Option<LRESULT> {
+        // SAFETY: called from a subclass of the app's own window, with that window's message.
+        unsafe {
+            if !suppress_frame_draw(msg, fullscreen, || GetWindowRgnBox(hwnd, &mut RECT::default()).0 != 0) {
+                return None;
+            }
+            match msg {
+                WM_NCACTIVATE => {
+                    DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
+                    Some(LRESULT(1))
+                }
+                WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => Some(LRESULT(0)),
+                // The title and the icon are still set: only while the window counts as
+                // hidden does Windows not draw them.
+                _ => {
+                    let style = GetWindowLongW(hwnd, GWL_STYLE);
+                    let visible = style & WS_VISIBLE.0 as i32 != 0;
+                    if visible {
+                        SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_VISIBLE.0 as i32));
+                    }
+                    let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if visible {
+                        SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) | WS_VISIBLE.0 as i32);
+                    }
+                    Some(result)
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn clipped_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        // SAFETY: called by Windows with the window's own message.
+        unsafe { clipped_message(hwnd, msg, wparam, lparam, false).unwrap_or_else(|| DefSubclassProc(hwnd, msg, wparam, lparam)) }
+    }
+
+    /// Keeps Windows' old-style frame off another of the app's windows that is clipped to a
+    /// shape (the island). The same window again changes nothing.
+    pub fn guard_clipped(hwnd: HWND) {
+        // SAFETY: the app's own window, on its thread; the procedure lives as long as the app.
+        let _ = unsafe { SetWindowSubclass(hwnd, Some(clipped_proc), 1, 0) };
+    }
+
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
         // SAFETY: called by Windows with the window's own message; for WM_NCCALCSIZE with
         // wparam set, lparam points at an NCCALCSIZE_PARAMS; for WM_STYLECHANGING, at a
@@ -1381,33 +1431,8 @@ mod frame {
                     return LRESULT(1);
                 }
             }
-            // Clipped to a shape (the mini player's pill) or in borderless full screen (which
-            // removes `WS_CAPTION` even when `Strip::Nothing` is in effect), the window's frame
-            // is no longer the desktop's to draw but Windows' own, which draws an old-style title
-            // bar over the app on activation (e.g. refocusing from another monitor) and for a new
-            // title or icon. None of it is drawn, as for the frameless window above.
-            if suppress_frame_draw(msg, crate::fullscreen::active(), || GetWindowRgnBox(hwnd, &mut RECT::default()).0 != 0) {
-                match msg {
-                    WM_NCACTIVATE => {
-                        DefSubclassProc(hwnd, msg, wparam, LPARAM(-1));
-                        return LRESULT(1);
-                    }
-                    WM_NCPAINT | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => return LRESULT(0),
-                    // The title and the icon are still set: only while the window counts as
-                    // hidden does Windows not draw them.
-                    _ => {
-                        let style = GetWindowLongW(hwnd, GWL_STYLE);
-                        let visible = style & WS_VISIBLE.0 as i32 != 0;
-                        if visible {
-                            SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_VISIBLE.0 as i32));
-                        }
-                        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
-                        if visible {
-                            SetWindowLongW(hwnd, GWL_STYLE, GetWindowLongW(hwnd, GWL_STYLE) | WS_VISIBLE.0 as i32);
-                        }
-                        return result;
-                    }
-                }
+            if let Some(result) = clipped_message(hwnd, msg, wparam, lparam, crate::fullscreen::active()) {
+                return result;
             }
             if msg != WM_NCCALCSIZE || wparam.0 == 0 {
                 let result = DefSubclassProc(hwnd, msg, wparam, lparam);
